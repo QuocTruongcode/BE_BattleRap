@@ -3,7 +3,7 @@ const path = require("node:path");
 const fs = require("node:fs/promises");
 const videoJobService = require("../services/videoJobService");
 const { sequelize } = require("../../models");
-
+const redis = require('../redis.js');
 const isValidVideoStatus = (status) => status === 0 || status === 1;
 const hasNonEmptyValue = (value) => value !== undefined
     && value !== null
@@ -80,22 +80,64 @@ const createVideoController = async (req, res) => {
     }
 };
 
-// Lấy tất cả video
+const CACHE_ENABLED = process.env.CACHE_ENABLED !== 'false';
+const LIST_TTL_MS = 60_000;              // danh sách đầy đủ làm mới mỗi 60s
+const ALLOWED_LIMITS = [12, 24, 48];
+const DEFAULT_LIMIT = 24;
+
+const fullCache = new Map();             // key -> { data, exp }
+const inflight = new Map();              // key -> Promise (chống stampede)
+
+async function getFullList(canViewAll) {
+    const key = canViewAll ? 'admin' : 'public';
+
+    if (CACHE_ENABLED) {
+        const hit = fullCache.get(key);
+        if (hit && hit.exp > Date.now()) return hit.data;
+    }
+
+    if (inflight.has(key)) return inflight.get(key);
+
+    const p = videoService
+        .getAllVideos({ includeNonZeroStatus: canViewAll })
+        .then((data) => {
+            if (CACHE_ENABLED) {
+                fullCache.set(key, { data, exp: Date.now() + LIST_TTL_MS });
+            }
+            return data;
+        })
+        .finally(() => inflight.delete(key));
+
+    inflight.set(key, p);
+    return p;
+}
+
 const getAllVideosController = async (req, res) => {
     try {
-        const canViewAllStatuses = ["U0", "U1"].includes(req.user?.UserType);
-        const videos = await videoService.getAllVideos({
-            includeNonZeroStatus: canViewAllStatuses,
-        });
+        const canViewAll = ["U0", "U1"].includes(req.user?.UserType);
+
+        const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+        let limit = parseInt(req.query.limit, 10) || DEFAULT_LIMIT;
+        if (!ALLOWED_LIMITS.includes(limit)) limit = DEFAULT_LIMIT;
+
+        const all = await getFullList(canViewAll);
+
+        const total = all.length;
+        const start = (page - 1) * limit;
+        const items = all.slice(start, start + limit);
+
         res.status(200).json({
             success: true,
-            data: videos,
+            data: {
+                items,
+                page,
+                limit,
+                total,
+                totalPages: Math.ceil(total / limit),
+            },
         });
     } catch (error) {
-        res.status(500).json({
-            success: false,
-            message: error.message,
-        });
+        res.status(500).json({ success: false, message: error.message });
     }
 };
 

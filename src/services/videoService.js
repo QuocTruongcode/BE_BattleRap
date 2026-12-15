@@ -27,9 +27,13 @@ const createVideo = async (videoData, options = {}) => {
 // Lấy tất cả video
 const getAllVideos = async ({ includeNonZeroStatus = true } = {}) => {
     try {
+        // const tDb = performance.now();
+
         const [videos, barCounts] = await Promise.all([
             Video.findAll({
                 ...(includeNonZeroStatus ? {} : { where: { status: 0 } }),
+                ...(includeNonZeroStatus ? {} : { attributes: { exclude: ['review'] } }),
+
                 order: [['createdAt', 'DESC']] // 👈 mới nhất lên trên
             }),
             Bar.findAll({
@@ -45,6 +49,7 @@ const getAllVideos = async ({ includeNonZeroStatus = true } = {}) => {
                 raw: true,
             }),
         ]);
+        // console.log(`[DB] Promise.all: ${(performance.now() - tDb).toFixed(0)}ms`);
         const barCountsByVideoId = new Map(
             barCounts.map((counts) => [String(counts.videoId), counts])
         );
@@ -69,38 +74,101 @@ const getAllVideos = async ({ includeNonZeroStatus = true } = {}) => {
 };
 
 // Lấy video theo ID
-const getVideoById = async (id, userId) => {
-    try {
-        const video = await Video.findOne({
-            where: { id, status: 0 },
-            include: [{
-                model: Battler,
-                as: "Battlers",
-                attributes: ["id", "RapName", "FullName", "image"],
-                through: { attributes: [] },
-            }],
-        });
-        if (!video) {
-            throw new Error("Video không tồn tại");
-        }
+// const getVideoById = async (id, userId) => {
+//     try {
+//         const video = await Video.findOne({
+//             where: { id, status: 0 },
+//             include: [{
+//                 model: Battler,
+//                 as: "Battlers",
+//                 attributes: ["id", "RapName", "FullName", "image"],
+//                 through: { attributes: [] },
+//             }],
+//         });
+//         if (!video) {
+//             throw new Error("Video không tồn tại");
+//         }
 
-        const user = userId ? await User.findByPk(userId) : null;
-        const userScore = Number(user?.score);
-        const requiredScore = Number(video.cleanScore ?? 0);
+//         const user = userId ? await User.findByPk(userId) : null;
+//         const userScore = Number(user?.score);
+//         const requiredScore = Number(video.cleanScore ?? 0);
 
-        if (!user || !Number.isFinite(userScore)
-            || !Number.isFinite(requiredScore)
-            || userScore < requiredScore) {
-            const videoData = video.toJSON();
-            delete videoData.linkVideo;
-            delete videoData.storageId;
-            return videoData;
-        }
+//         if (!user || !Number.isFinite(userScore)
+//             || !Number.isFinite(requiredScore)
+//             || userScore < requiredScore) {
+//             const videoData = video.toJSON();
+//             delete videoData.linkVideo;
+//             delete videoData.storageId;
+//             return videoData;
+//         }
 
-        return video;
-    } catch (error) {
-        throw new Error(`Lỗi khi lấy video: ${error.message}`);
+//         return video;
+//     } catch (error) {
+//         throw new Error(`Lỗi khi lấy video: ${error.message}`);
+//     }
+// };
+const redis = require('../redisVideo.js');
+
+const inflight = new Map(); // gộp request cùng id, tránh dồn hết xuống DB khi cache trống
+
+const fetchVideoFromDB = async (id) => {
+    const video = await Video.findOne({
+        where: { id, status: 0 },
+        include: [{
+            model: Battler,
+            as: "Battlers",
+            attributes: ["id", "RapName", "FullName", "image"],
+            through: { attributes: [] },
+        }],
+    });
+    if (!video) {
+        const err = new Error("Video không tồn tại");
+        err.statusCode = 404;
+        throw err;
     }
+    return video.toJSON();
+};
+
+const getVideoData = async (id) => {
+    const cacheKey = `video:${id}`;
+
+    // 1. Redis lỗi/timeout -> coi như cache miss
+    try {
+        const cached = await redis.get(cacheKey);
+        if (cached) return JSON.parse(cached);
+    } catch (e) { /* xuống DB */ }
+
+    // 2. Gộp các request cùng id đang chờ DB
+    if (inflight.has(cacheKey)) return inflight.get(cacheKey);
+
+    const p = fetchVideoFromDB(id)
+        .then((data) => {
+            const ttl = 300 + Math.floor(Math.random() * 60); // jitter tránh hết hạn đồng loạt
+            redis.set(cacheKey, JSON.stringify(data), "EX", ttl).catch(() => { });
+            return data;
+        })
+        .finally(() => inflight.delete(cacheKey));
+
+    inflight.set(cacheKey, p);
+    return p;
+};
+
+const getVideoById = async (id, userId) => {
+    const videoData = await getVideoData(id);
+
+    const user = userId
+        ? await User.findByPk(userId, { attributes: ["score"] })
+        : null;
+
+    const userScore = Number(user?.score);
+    const requiredScore = Number(videoData.cleanScore ?? 0);
+
+    if (!user || !Number.isFinite(userScore) ||
+        !Number.isFinite(requiredScore) || userScore < requiredScore) {
+        const { linkVideo, storageId, ...safe } = videoData;
+        return safe;
+    }
+    return videoData;
 };
 
 // Cập nhật video

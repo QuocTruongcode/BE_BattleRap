@@ -61,6 +61,7 @@ async function exchangeAppCode(req, res) {
         }
 
         const token = generateUserToken(user, { client: "app" });
+        console.log("Check token: ", token);
         res.json({ token });
     } catch (err) {
         console.error(err);
