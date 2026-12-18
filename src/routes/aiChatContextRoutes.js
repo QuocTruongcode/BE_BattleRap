@@ -7,6 +7,6 @@ const router = express.Router();
 
 router.use(requireAuth);
 router.get('/recent', aiChatContextController.getLatestConversationContext);
-router.post('/ask', requireRole("U0"), aiChatContextController.askWithContext);
+router.post('/ask', aiChatContextController.askWithContext);
 
 module.exports = router;
