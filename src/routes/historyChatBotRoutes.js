@@ -7,7 +7,7 @@ const router = express.Router();
 
 router.use(requireAuth);
 
-router.post('/', requireRole("U0"), historyChatBotController.createHistoryChatBot);
+router.post('/', requireRole("U0", "U1", "U2"), historyChatBotController.createHistoryChatBot);
 router.get('/conversations/recent', historyChatBotController.getRecentConversationIDs);
 router.get('/conversation/:conversationID', historyChatBotController.getHistoryChatBotsByConversation);
 router.get('/:id', historyChatBotController.getHistoryChatBotById);

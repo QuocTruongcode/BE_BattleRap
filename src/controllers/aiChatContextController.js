@@ -7,8 +7,12 @@ const formatItemsAsMarkdown = (items) => items.map((item) => {
     return item.content;
 }).join('\n');
 
-const wrapChatHistory = (markdown, title) => {
-    const history = [title ? `Tiêu đề: ${title}` : '', markdown].filter(Boolean).join('\n');
+const wrapChatHistory = (markdown, title, barContext) => {
+    const history = [
+        title ? `Tiêu đề: ${title}` : '',
+        barContext ? `Câu rap cần giải thích: ${barContext}` : '',
+        markdown,
+    ].filter(Boolean).join('\n');
     return `Lịch sử chat-------------------------\n${history}\nKết thúc lịch sử chat----------------------`;
 };
 
@@ -39,7 +43,7 @@ const askWithContext = async (req, res) => {
         return res.status(401).json({ success: false, message: 'JWT không chứa userId hợp lệ' });
     }
 
-    const { conversationID, question, videoID, title } = req.body || {};
+    const { conversationID, question, videoID, title, BarContext } = req.body || {};
     if (typeof conversationID !== 'string' || conversationID.trim().length === 0) {
         return res.status(400).json({ success: false, message: 'conversationID không hợp lệ' });
     }
@@ -48,6 +52,9 @@ const askWithContext = async (req, res) => {
     }
     if (title !== undefined && title !== null && typeof title !== 'string') {
         return res.status(400).json({ success: false, message: 'title không hợp lệ' });
+    }
+    if (BarContext !== undefined && BarContext !== null && typeof BarContext !== 'string') {
+        return res.status(400).json({ success: false, message: 'BarContext không hợp lệ' });
     }
     const selectedVideoID = videoID === undefined || videoID === null ? null : Number(videoID);
     if (selectedVideoID !== null && (!Number.isSafeInteger(selectedVideoID) || selectedVideoID <= 0)) {
@@ -58,7 +65,11 @@ const askWithContext = async (req, res) => {
         const items = await aiChatContextService.getLatestConversationContext(conversationID, userID);
         const latestItem = items[items.length - 1];
         let markdown = formatItemsAsMarkdown(items);
-        markdown = wrapChatHistory(markdown, typeof title === 'string' ? title.trim() : '');
+        markdown = wrapChatHistory(
+            markdown,
+            typeof title === 'string' ? title.trim() : '',
+            typeof BarContext === 'string' ? BarContext.trim() : '',
+        );
 
         if (latestItem?.role !== 'user' || latestItem.content !== question.trim()) {
             markdown = [markdown, `Câu hỏi cần trả lời: ${question.trim()}`].filter(Boolean).join('\n');
@@ -70,7 +81,7 @@ const askWithContext = async (req, res) => {
         // console.log("Check markdown before wrap: ", markdown)
 
 
-        // console.log("Check markdown question: ", markdown)
+        console.log("Check markdown question: ", markdown)
 
         const aiResponse = await aiChatService.askWithContext(markdown);
         return res.status(200).json({ success: true, data: aiResponse, markdown });
